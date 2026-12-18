@@ -42,6 +42,8 @@ html,body{margin:0;height:100%;background:#000;color:#bbb;overflow:hidden;font:1
   <h2>Space</h2>
   <label>glitch <input id="gl" type="range" min="0" max="1" step="0.01" value="0.25"></label>
   <label>dust <input id="du" type="range" min="0" max="3" step="0.01" value="1"></label>
+  <label>soften <input id="sf" type="range" min="0" max="2" step="0.01" value="0.4"></label>
+  <label>far blur <input id="fb" type="range" min="0" max="1.5" step="0.01" value="0.5"></label>
   <label>grain <input id="gr" type="range" min="0" max="0.25" step="0.005" value="0.06"></label>
   <label>cut every <input id="cut" type="range" min="0" max="180" step="5" value="60"></label>
   <button id="next">Next view</button><button id="fs">Fullscreen</button><button id="hide">Hide</button>
@@ -52,7 +54,7 @@ html,body{margin:0;height:100%;background:#000;color:#bbb;overflow:hidden;font:1
 <script>
 {
 const $=id=>document.getElementById(id);
-const P={gr2:1,fl:1,pk:.5,tr:.45,tf:.7,sat:.3,cold:.75,lt:1,bm:1,wd:.42,sw:1,gl:.25,du:1,gr:.06,cut:60};
+const P={sf:.4,fb:.5,gr2:1,fl:1,pk:.5,tr:.45,tf:.7,sat:.3,cold:.75,lt:1,bm:1,wd:.42,sw:1,gl:.25,du:1,gr:.06,cut:60};
 for(const k in P){const e=$(k);if(e)e.oninput=()=>{P[k]=+e.value;};}
 
 // ---------- renderer & targets ----------
@@ -138,11 +140,26 @@ void main(){
   acc+=s*il;il*=.955;}
  gl_FragColor=vec4(acc*uI/float(N)*3.,1.);
 }`})));
-const compU={tScene:{value:rtScene.texture},tVol:{value:rtVol.texture},uG:{value:0},uT:{value:0},tRays:{value:rtRays.texture},tDepth:{value:rtScene.depthTexture},uLS:{value:new THREE.Vector2()},uFl:{value:0},uAsp:{value:1},uLZ:{value:1},uOn:{value:0},uGr:{value:.06},uRGB:{value:0},uSat:{value:.3},uCold:{value:.75}};
+const compU={tScene:{value:rtScene.texture},tVol:{value:rtVol.texture},uG:{value:0},uT:{value:0},tRays:{value:rtRays.texture},uPx:{value:new THREE.Vector2(.001,.001)},uSoft:{value:.4},uFar:{value:.5},tDepth:{value:rtScene.depthTexture},uLS:{value:new THREE.Vector2()},uFl:{value:0},uAsp:{value:1},uLZ:{value:1},uOn:{value:0},uGr:{value:.06},uRGB:{value:0},uSat:{value:.3},uCold:{value:.75}};
 const compQuad=new THREE.Mesh(quadGeo,new THREE.ShaderMaterial({uniforms:compU,vertexShader:VS,depthTest:false,depthWrite:false,
 fragmentShader:`uniform sampler2D tScene,tVol;uniform sampler2D tRays,tDepth;uniform vec2 uLS;uniform float uFl,uAsp,uLZ,uOn;
+uniform vec2 uPx;uniform float uSoft,uFar;
 uniform float uG,uT,uGr,uRGB,uSat,uCold;varying vec2 vUv;
 float rnd(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+vec3 samp(vec2 p){return texture2D(tScene,p).rgb;}
+vec3 fxaa(vec2 p){
+ vec3 nw=samp(p+vec2(-1.,-1.)*uPx),ne=samp(p+vec2(1.,-1.)*uPx),sw=samp(p+vec2(-1.,1.)*uPx),se=samp(p+vec2(1.,1.)*uPx),m=samp(p);
+ vec3 L=vec3(.299,.587,.114);
+ float a=dot(nw,L),b=dot(ne,L),c=dot(sw,L),d=dot(se,L),lm=dot(m,L);
+ float mn=min(lm,min(min(a,b),min(c,d))),mx=max(lm,max(max(a,b),max(c,d)));
+ vec2 dir=vec2(-((a+b)-(c+d)),(a+c)-(b+d));
+ float red=max((a+b+c+d)*.03125,1./128.);
+ dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+red),-8.,8.)*uPx;
+ vec3 A=.5*(samp(p+dir*(1./3.-.5))+samp(p+dir*(2./3.-.5)));
+ vec3 B=A*.5+.25*(samp(p-dir*.5)+samp(p+dir*.5));
+ float lb=dot(B,L);
+ return (lb<mn||lb>mx)?A:B;
+}
 void main(){
  vec2 uv=vUv;float fr=floor(uT*14.);
  float band=step(1.-uG*.12,rnd(vec2(floor(uv.y*36.),fr)));
@@ -150,7 +167,11 @@ void main(){
  float blk=step(1.-uG*.04,rnd(floor(uv*vec2(14.,9.))+fr));
  uv=mix(uv,floor(uv*vec2(80.,45.))/vec2(80.,45.),blk);
  float s=uRGB+band*.01*uG;
- vec3 c=vec3(texture2D(tScene,uv+vec2(s,0.)).r,texture2D(tScene,uv).g,texture2D(tScene,uv-vec2(s,0.)).b);
+ vec3 c=fxaa(uv);
+ float zn=texture2D(tDepth,uv).x*2.-1.;float lin=3.6/(60.03-zn*59.97);
+ float br=uSoft*2.5+uFar*smoothstep(1.,7.,lin)*8.;
+ if(br>.25){vec3 acc=c;for(int i=0;i<12;i++){float an=float(i)*2.39996;float rr=sqrt((float(i)+.5)/12.)*br;acc+=samp(uv+vec2(cos(an),sin(an))*rr*uPx);}c=acc/13.;}
+ if(s>.0005){c.r=mix(c.r,samp(uv+vec2(s,0.)).r,.75);c.b=mix(c.b,samp(uv-vec2(s,0.)).b,.75);}
  c+=texture2D(tVol,uv).rgb;
  c+=texture2D(tRays,uv).rgb*vec3(.85,.92,1.);
  if(uFl>0.){
@@ -261,7 +282,7 @@ function selfFlicker(t,dt){
 }
 
 function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();
-  const bw=Math.floor(w*PR),bh=Math.floor(h*PR);rtScene.setSize(bw,bh);rtVol.setSize(Math.max(2,bw>>1),Math.max(2,bh>>1));rtRays.setSize(Math.max(2,bw>>1),Math.max(2,bh>>1));compU.uAsp.value=w/h;}
+  const bw=Math.floor(w*PR),bh=Math.floor(h*PR);rtScene.setSize(bw,bh);rtVol.setSize(Math.max(2,bw>>1),Math.max(2,bh>>1));rtRays.setSize(Math.max(2,bw>>1),Math.max(2,bh>>1));compU.uAsp.value=w/h;compU.uPx.value.set(1/bw,1/bh);}
 addEventListener('resize',resize);resize();
 
 // ---------- loop ----------
@@ -326,7 +347,7 @@ function frame(now){
   compU.uLS.value.set(lsx,lsy);compU.uOn.value=onScr?1:0;compU.uLZ.value=lp.z*.5+.5;
   compU.uFl.value=P.fl*near*near*Math.min(1.4,lvl);
   // pass 3: composite to screen
-  compU.uG.value=G;compU.uT.value=T;compU.uGr.value=P.gr;compU.uRGB.value=.0015+G*.006;compU.uSat.value=P.sat;compU.uCold.value=P.cold;
+  compU.uSoft.value=P.sf;compU.uFar.value=P.fb;compU.uG.value=G;compU.uT.value=T;compU.uGr.value=P.gr;compU.uRGB.value=.0015+G*.006;compU.uSat.value=P.sat;compU.uCold.value=P.cold;
   renderer.setRenderTarget(null);renderer.render(compScene,quadCam);
   requestAnimationFrame(frame);
 }
